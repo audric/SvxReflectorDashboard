@@ -873,6 +873,13 @@
                           %i.bi.bi-broadcast.text-ghdim{style: "font-size:.7rem"}
                           %span.text-xs.text-ghmuted Their Cluster TGs
                           %span.text-xs.font-mono.text-cyan-400.ml-auto= r_cluster_tgs.join(', ')
+                      -# Section names match on both sides of a link, so their entry for us has our name.
+                      - r_tg_map = r_trunks[name].is_a?(Hash) ? r_trunks[name]['tg_map'] : nil
+                      - if r_tg_map.is_a?(Hash) && r_tg_map.any?
+                        .flex.items-center.gap-2
+                          %i.bi.bi-shuffle.text-ghdim{style: "font-size:.7rem"}
+                          %span.text-xs.text-ghmuted Their TG Map (us ↔ them)
+                          %span.text-xs.font-mono.text-purple-400.ml-auto.text-right= r_tg_map.map { |ours, theirs| "#{ours} ↔ #{theirs}" }.join(', ')
 
                     -# ── Prefix discrepancy checks ──────────────────────────────
                     - normalize_pfx = ->(v) { Array(v).flatten.flat_map { |x| x.to_s.split(',') }.map(&:strip).reject(&:blank?).sort }
