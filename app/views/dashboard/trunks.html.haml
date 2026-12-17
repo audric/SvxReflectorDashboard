@@ -817,6 +817,11 @@
                       %i.bi.bi-check-circle.text-ghdim{style: "font-size:.7rem"}
                       %span.text-xs.text-ghmuted Allow TGs
                       %span.text-xs.font-mono.text-emerald-400.ml-auto= cfg['ALLOW_TGS']
+                  - if cfg['TG_MAP'].present?
+                    .flex.items-center.gap-2
+                      %i.bi.bi-shuffle.text-ghdim{style: "font-size:.7rem"}
+                      %span.text-xs.text-ghmuted TG Map (peer ↔ local)
+                      %span.text-xs.font-mono.text-purple-400.ml-auto.text-right= cfg['TG_MAP'].split(',').map { |m| m.strip.sub(':', ' ↔ ') }.join(', ')
 
                 -# Active talkers from live data
                 - if connected && live['active_talkers'].present? && live['active_talkers'].any?
