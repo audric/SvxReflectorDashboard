@@ -1,6 +1,7 @@
 class ApplicationController < ActionController::Base
-  helper_method :current_user, :logged_in?, :reflector_mode, :google_oauth_enabled?, :plain_registration_enabled?
+  helper_method :current_user, :logged_in?, :reflector_mode, :reflector_cached, :google_oauth_enabled?, :plain_registration_enabled?
   before_action :set_brand_name
+  after_action :close_redis
 
   private
 
@@ -22,10 +23,33 @@ class ApplicationController < ActionController::Base
     end
   end
 
+  # One Redis client per request, lazy. Closed in close_redis (after_action).
+  # Per-call Redis.new leaked T_DATA + malloc fragmentation.
+  def redis
+    @redis ||= Redis.new(url: ENV.fetch('REDIS_URL', 'redis://redis:6379/1'))
+  end
+
+  def close_redis
+    @redis&.close
+    @redis = nil
+  end
+
+  # Raw JSON strings of the poller's reflector:<name> keys (snapshot, trunks,
+  # satellites, cluster_tgs, config). Names not yet read in this request are
+  # fetched in one MGET; everything is memoised for the rest of the request.
+  def reflector_cached(*names)
+    @_reflector_cached ||= {}
+    missing = names - @_reflector_cached.keys
+    if missing.any?
+      vals = redis.mget(*missing.map { |n| "reflector:#{n}" })
+      missing.zip(vals) { |n, v| @_reflector_cached[n] = v }
+    end
+    @_reflector_cached.values_at(*names)
+  end
+
   def reflector_mode
     @_reflector_mode ||= begin
-      redis = Redis.new(url: ENV.fetch('REDIS_URL', 'redis://localhost:6379/1'))
-      config = JSON.parse(redis.get('reflector:config') || '{}')
+      config = JSON.parse(reflector_cached('config').first || '{}')
       config['mode'] || 'reflector'
     rescue
       'reflector'

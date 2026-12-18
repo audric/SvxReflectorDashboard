@@ -41,16 +41,21 @@ class ReflectorListener
     attr_writer :active_source
   end
 
+  # One long-lived client for the whole process. redis-rb serialises access
+  # internally and reconnects on its own, so the pipeline, the trunk manager
+  # thread and the source publisher can all share it.
+  def self.redis
+    @redis ||= Redis.new(url: ENV.fetch('REDIS_URL', 'redis://localhost:6379/1'))
+  end
+
   def self.publish_active_source(source)
     @active_source = source
-    redis = Redis.new(url: ENV.fetch('REDIS_URL', 'redis://redis:6379/1'))
     redis.set('reflector:listener_source', source.to_s)
   rescue => e
     STDERR.puts "[Poller] Failed to publish active source: #{e.message}"
   end
 
   def self.read_active_source_from_redis
-    redis = Redis.new(url: ENV.fetch('REDIS_URL', 'redis://redis:6379/1'))
     val = redis.get('reflector:listener_source')
     val&.to_sym
   rescue
@@ -214,12 +219,7 @@ class ReflectorListener
       enrich_web_nodes(curr)
 
       # Enrich bridge nodes with RX metadata from Redis
-      enrich_dstar_rx(curr)
-      enrich_dmr_rx(curr)
-      enrich_ysf_rx(curr)
-      enrich_m17_rx(curr)
-      enrich_zello_rx(curr)
-      enrich_usrp_rx(curr)
+      enrich_rx(curr)
 
       # ── Diffs ──────────────────────────────────────────────────────────
       changed, removed = diff_nodes(curr, @prev)
@@ -324,7 +324,6 @@ class ReflectorListener
 
   # ── Redis caching ────────────────────────────────────────────────────────
   def self.cache_all(nodes, trunks, satellites, cluster_tgs, config = {})
-    redis = Redis.new(url: ENV.fetch('REDIS_URL', 'redis://localhost:6379/1'))
     redis.pipelined do |pipe|
       pipe.set('reflector:snapshot', nodes.to_json)
       pipe.set('reflector:trunks', trunks.to_json)
@@ -349,15 +348,13 @@ class ReflectorListener
 
   def self.start_trunk_status_threads
     # Read trunk STATUS_URLs from Redis (published by the web container)
-    redis = Redis.new(url: ENV.fetch('REDIS_URL', 'redis://localhost:6379/1'))
-    raw = redis.get('reflector:trunk_status_urls')
+    raw, allow_raw = redis.mget('reflector:trunk_status_urls', 'reflector:trunk_allow_tgs')
     trunk_urls = raw ? JSON.parse(raw) : {}
 
     # Per-trunk ALLOW_TGS (published by the web container alongside the URLs).
     # Parsed into match rules so log_events keeps only allowed-TG peer talk
     # events, mirroring the reflector's own trunk TG filtering. The whole hash
     # is replaced atomically; log_events reads it without a lock.
-    allow_raw = redis.get('reflector:trunk_allow_tgs')
     @trunk_allow_filters = (allow_raw ? JSON.parse(allow_raw) : {})
                            .transform_values { |spec| parse_tg_filter(spec) }
 
@@ -659,116 +656,41 @@ class ReflectorListener
     STDERR.puts "[Poller] Cluster TG sync error: #{e.message}"
   end
 
-  def self.enrich_dstar_rx(nodes)
-    redis = Redis.new(url: ENV.fetch('REDIS_URL', 'redis://localhost:6379/1'))
-    keys = redis.keys('dstar_rx:*')
-    return if keys.empty?
+  # RX metadata written by the bridges as "<kind>_rx:<callsign>", keyed by the
+  # bridge's own (trimmed) reflector callsign. Every candidate key is derived
+  # from the node list and read in a single MGET.
+  RX_KINDS = %w[dstar dmr ysf m17 zello usrp].freeze
 
-    keys.each do |key|
-      callsign = key.sub('dstar_rx:', '').strip
-      next unless nodes.key?(callsign)
-      val = redis.get(key)
-      next unless val
-      data = JSON.parse(val) rescue next
-      nodes[callsign]['dstar_rx'] = data
-    end
-  rescue => e
-    STDERR.puts "[Poller] D-STAR RX enrich error: #{e.message}"
-  end
+  def self.enrich_rx(nodes)
+    callsigns = nodes.keys.reject(&:blank?)
+    return if callsigns.empty?
 
-  def self.enrich_dmr_rx(nodes)
-    redis = Redis.new(url: ENV.fetch('REDIS_URL', 'redis://localhost:6379/1'))
-    keys = redis.keys('dmr_rx:*')
-    return if keys.empty?
+    keys = RX_KINDS.flat_map { |kind| callsigns.map { |cs| "#{kind}_rx:#{cs}" } }
+    vals = redis.mget(*keys)
 
-    keys.each do |key|
-      callsign = key.sub('dmr_rx:', '').strip
-      next unless nodes.key?(callsign)
-      val = redis.get(key)
-      next unless val
-      data = JSON.parse(val) rescue next
-      # Resolve the talker's callsign from the radioid.net table that
-      # RefreshDmrIdsJob keeps in Redis (absent until the first load).
-      if data.is_a?(Hash) && data['src_id'].present? && data['callsign'].blank?
-        cs = redis.hget('dmr:ids', data['src_id'].to_s)
-        data['callsign'] = cs if cs.present?
+    dmr_unresolved = []
+    RX_KINDS.each_with_index do |kind, i|
+      callsigns.each_with_index do |cs, j|
+        val = vals[i * callsigns.size + j]
+        next unless val
+        data = JSON.parse(val) rescue next
+        nodes[cs]["#{kind}_rx"] = data
+        if kind == 'dmr' && data.is_a?(Hash) && data['src_id'].present? && data['callsign'].blank?
+          dmr_unresolved << data
+        end
       end
-      nodes[callsign]['dmr_rx'] = data
     end
+
+    # Resolve DMR talker callsigns from the radioid.net table that
+    # RefreshDmrIdsJob keeps in Redis (absent until the first load).
+    return if dmr_unresolved.empty?
+    names = redis.hmget('dmr:ids', *dmr_unresolved.map { |d| d['src_id'].to_s })
+    dmr_unresolved.zip(names) { |data, cs| data['callsign'] = cs if cs.present? }
   rescue => e
-    STDERR.puts "[Poller] DMR RX enrich error: #{e.message}"
-  end
-
-  def self.enrich_ysf_rx(nodes)
-    redis = Redis.new(url: ENV.fetch('REDIS_URL', 'redis://localhost:6379/1'))
-    keys = redis.keys('ysf_rx:*')
-    return if keys.empty?
-
-    keys.each do |key|
-      callsign = key.sub('ysf_rx:', '').strip
-      next unless nodes.key?(callsign)
-      val = redis.get(key)
-      next unless val
-      data = JSON.parse(val) rescue next
-      nodes[callsign]['ysf_rx'] = data
-    end
-  rescue => e
-    STDERR.puts "[Poller] YSF RX enrich error: #{e.message}"
-  end
-
-  def self.enrich_m17_rx(nodes)
-    redis = Redis.new(url: ENV.fetch('REDIS_URL', 'redis://localhost:6379/1'))
-    keys = redis.keys('m17_rx:*')
-    return if keys.empty?
-
-    keys.each do |key|
-      callsign = key.sub('m17_rx:', '').strip
-      next unless nodes.key?(callsign)
-      val = redis.get(key)
-      next unless val
-      data = JSON.parse(val) rescue next
-      nodes[callsign]['m17_rx'] = data
-    end
-  rescue => e
-    STDERR.puts "[Poller] M17 RX enrich error: #{e.message}"
-  end
-
-  def self.enrich_zello_rx(nodes)
-    redis = Redis.new(url: ENV.fetch('REDIS_URL', 'redis://localhost:6379/1'))
-    keys = redis.keys('zello_rx:*')
-    return if keys.empty?
-
-    keys.each do |key|
-      callsign = key.sub('zello_rx:', '').strip
-      next unless nodes.key?(callsign)
-      val = redis.get(key)
-      next unless val
-      data = JSON.parse(val) rescue next
-      nodes[callsign]['zello_rx'] = data
-    end
-  rescue => e
-    STDERR.puts "[Poller] Zello RX enrich error: #{e.message}"
-  end
-
-  def self.enrich_usrp_rx(nodes)
-    redis = Redis.new(url: ENV.fetch('REDIS_URL', 'redis://localhost:6379/1'))
-    keys = redis.keys('usrp_rx:*')
-    return if keys.empty?
-
-    keys.each do |key|
-      callsign = key.sub('usrp_rx:', '').strip
-      next unless nodes.key?(callsign)
-      val = redis.get(key)
-      next unless val
-      data = JSON.parse(val) rescue next
-      nodes[callsign]['usrp_rx'] = data
-    end
-  rescue => e
-    STDERR.puts "[Poller] USRP RX enrich error: #{e.message}"
+    STDERR.puts "[Poller] RX enrich error: #{e.message}"
   end
 
   def self.enrich_web_nodes(nodes)
-    redis = Redis.new(url: ENV.fetch('REDIS_URL', 'redis://localhost:6379/1'))
     web_info = redis.hgetall('web_node_info')
     web_info.each do |callsign, json_str|
       next if callsign.blank?

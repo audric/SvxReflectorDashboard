@@ -20,8 +20,10 @@ class AudioChannel < ApplicationCable::Channel
       stream_from "audio:user:#{callsign}"
 
       ref_key = "web_node_refs:#{callsign}"
-      redis.incr(ref_key)
-      redis.expire(ref_key, 120)
+      redis.pipelined do |pipe|
+        pipe.incr(ref_key)
+        pipe.expire(ref_key, 120)
+      end
       # Always publish connect — the audio_bridge deduplicates via session
       # refCount. Skipping on ref > 1 caused stale keys (after audio_bridge
       # restart) to silently prevent new sessions from being created.
@@ -41,13 +43,17 @@ class AudioChannel < ApplicationCable::Channel
   def unsubscribed
     return if @web_callsign.blank?
 
-    ref = redis.decr("web_node_refs:#{@web_callsign}")
     # Always publish disconnect so the bridge refCount stays in sync
     # (subscribed always publishes connect, so we must always publish disconnect)
-    redis.publish("audio:commands", { action: "disconnect", callsign: @web_callsign }.to_json)
+    ref, = redis.pipelined do |pipe|
+      pipe.decr("web_node_refs:#{@web_callsign}")
+      pipe.publish("audio:commands", { action: "disconnect", callsign: @web_callsign }.to_json)
+    end
     if ref <= 0
-      redis.del("web_node_refs:#{@web_callsign}")
-      redis.hdel("web_node_info", @web_callsign)
+      redis.pipelined do |pipe|
+        pipe.del("web_node_refs:#{@web_callsign}")
+        pipe.hdel("web_node_info", @web_callsign)
+      end
     end
   ensure
     @redis&.close

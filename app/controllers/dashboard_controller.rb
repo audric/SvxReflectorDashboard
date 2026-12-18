@@ -1,9 +1,9 @@
 class DashboardController < ApplicationController
   layout false
 
-  after_action :close_redis
-
   SOURCE_FILTERS = %w[all network local trunk svx].freeze
+  # Always read together so a page costs one MGET, whichever fetch_* runs first.
+  REFLECTOR_KEYS = %w[snapshot trunks satellites cluster_tgs config].freeze
 
   def index
     fetch_nodes
@@ -243,7 +243,9 @@ class DashboardController < ApplicationController
     # ── Web users ─ Redis SCAN (non-blocking) + 30s cache ──────────────
     users = Rails.cache.fetch("stats:users", expires_in: 30.seconds) do
       sessions = redis.scan_each(match: "session:*").to_a
-      online   = sessions.count { |k| redis.get(k).to_s.include?("user_id") }
+      online   = sessions.each_slice(500).sum do |slice|
+        redis.mget(*slice).count { |v| v.to_s.include?("user_id") }
+      end
       { total_users: User.where(approved: true).count,
         online_users: online,
         anonymous_sessions: sessions.size - online }
@@ -265,8 +267,10 @@ class DashboardController < ApplicationController
     # Read remote peer status from Redis (cached by trunk status threads)
     # Falls back to direct fetch if Redis key is missing (e.g. after restart)
     @remote_configs = {}
+    trunk_names = @local_trunks.keys
+    cached = trunk_names.empty? ? {} : trunk_names.zip(redis.mget(*trunk_names.map { |n| "reflector:trunk_status:#{n}" })).to_h
     @local_trunks.each do |name, cfg|
-      data = redis.get("reflector:trunk_status:#{name}")
+      data = cached[name]
       if data
         @remote_configs[name] = JSON.parse(data)
       elsif cfg['STATUS_URL'].present?
@@ -414,7 +418,7 @@ class DashboardController < ApplicationController
 
   def fetch_nodes
     begin
-      data  = redis.get('reflector:snapshot')
+      data  = reflector_cached(*REFLECTOR_KEYS).first
       @nodes = data ? JSON.parse(data) : {}
     rescue => e
       @nodes       = {}
@@ -424,10 +428,11 @@ class DashboardController < ApplicationController
 
   def fetch_extended
     begin
-      @trunks          = JSON.parse(redis.get('reflector:trunks') || '{}')
-      @satellites       = JSON.parse(redis.get('reflector:satellites') || '{}')
-      @cluster_tgs      = JSON.parse(redis.get('reflector:cluster_tgs') || '[]')
-      @reflector_config = JSON.parse(redis.get('reflector:config') || '{}')
+      _, trunks, satellites, cluster_tgs, config = reflector_cached(*REFLECTOR_KEYS)
+      @trunks          = JSON.parse(trunks || '{}')
+      @satellites       = JSON.parse(satellites || '{}')
+      @cluster_tgs      = JSON.parse(cluster_tgs || '[]')
+      @reflector_config = JSON.parse(config || '{}')
       @reflector_mode   = @reflector_config['mode'] || 'reflector'
     rescue => e
       @trunks          = {}
@@ -436,17 +441,6 @@ class DashboardController < ApplicationController
       @reflector_config = {}
       @reflector_mode   = 'reflector'
     end
-  end
-
-  # One Redis client per request, lazy. Closed in close_redis (after_action).
-  # Replaces per-call Redis.new which leaked T_DATA + malloc fragmentation.
-  def redis
-    @redis ||= Redis.new(url: ENV.fetch('REDIS_URL', 'redis://redis:6379/1'))
-  end
-
-  def close_redis
-    @redis&.close
-    @redis = nil
   end
 
   # Net::HTTP needs bare IPv6 addresses without brackets;

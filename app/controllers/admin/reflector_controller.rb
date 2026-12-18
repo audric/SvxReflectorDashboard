@@ -683,8 +683,10 @@ module Admin
           if res.is_a?(Net::HTTPSuccess)
             data = JSON.parse(res.body)
             config = data.slice('mode', 'version', 'local_prefix', 'satellite', 'cluster_tgs', 'twin', 'http_port', 'listen_port').compact
-            redis = Redis.new(url: ENV.fetch('REDIS_URL', 'redis://localhost:6379/1'))
-            redis.set('reflector:config', config.to_json)
+            # Own client: this thread outlives the request's shared one.
+            conn = Redis.new(url: ENV.fetch('REDIS_URL', 'redis://redis:6379/1'))
+            conn.set('reflector:config', config.to_json)
+            conn.close
             Rails.logger.info "[ReflectorConfig] Refreshed config cache from /status after save"
           end
         rescue => e
@@ -707,11 +709,11 @@ module Admin
         spec = cfg['REMOTE_PREFIX'].to_s.split(',').map { |p| "#{p.strip}*" }.reject { |p| p == '*' }.join(',') if spec.empty?
         allow[name] = spec if spec.present?
       end
-      redis = Redis.new(url: ENV.fetch('REDIS_URL', 'redis://redis:6379/1'))
-      redis.set('reflector:trunk_status_urls', urls.to_json)
-      # Consumed by the poller (log_events) to keep peer traffic on TGs this
-      # trunk doesn't carry out of statistics — see ReflectorListener.tg_matches_filter?.
-      redis.set('reflector:trunk_allow_tgs', allow.to_json)
+      # trunk_allow_tgs is consumed by the poller (log_events) to keep peer
+      # traffic on TGs this trunk doesn't carry out of statistics — see
+      # ReflectorListener.tg_matches_filter?.
+      redis.mset('reflector:trunk_status_urls', urls.to_json,
+                 'reflector:trunk_allow_tgs', allow.to_json)
     rescue => e
       Rails.logger.warn "[ReflectorConfig] Failed to publish trunk STATUS_URLs: #{e.message}"
     end

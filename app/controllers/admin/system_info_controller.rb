@@ -11,7 +11,7 @@ module Admin
 
       # Memory history reset (clears the Redis trend list)
       if params[:reset_mem_history] == "1"
-        Redis.new(url: ENV.fetch("REDIS_URL", "redis://redis:6379/1")).del("system_info:mem_history") rescue nil
+        redis.del("system_info:mem_history") rescue nil
         redirect_to admin_system_info_path(tab: "memory") and return
       end
 
@@ -87,7 +87,7 @@ module Admin
     end
 
     def redis_version
-      Redis.new(url: ENV.fetch("REDIS_URL", "redis://redis:6379/1")).info["redis_version"]
+      redis.info["redis_version"]
     rescue => e
       "unavailable (#{e.message})"
     end
@@ -237,13 +237,13 @@ module Admin
 
       history = []
       begin
-        redis = Redis.new(url: ENV.fetch("REDIS_URL", "redis://redis:6379/1"))
         # Read existing history first (so the current snapshot is the newest)
-        raw = redis.lrange("system_info:mem_history", 0, 29) || []
-        history = raw.map { |s| JSON.parse(s, symbolize_names: true) }.compact
-        redis.lpush("system_info:mem_history", snapshot.to_json)
-        redis.ltrim("system_info:mem_history", 0, 29)
-        redis.close
+        raw, = redis.pipelined do |pipe|
+          pipe.lrange("system_info:mem_history", 0, 29)
+          pipe.lpush("system_info:mem_history", snapshot.to_json)
+          pipe.ltrim("system_info:mem_history", 0, 29)
+        end
+        history = (raw || []).map { |s| JSON.parse(s, symbolize_names: true) }.compact
       rescue => e
         Rails.logger.warn("Memory history Redis op failed: #{e.message}")
       end
