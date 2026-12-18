@@ -26,11 +26,8 @@ class DashboardController < ApplicationController
     merge_external_nodes
 
     all_visible = @nodes.reject { |_, n| n['hidden'] }
-    # Only show nodes with valid coordinates
-    @nodes = all_visible.select do |_, n|
-      pos = n.dig('qth', 0, 'pos')
-      pos && pos['lat'].present? && pos['long'].present?
-    end
+    # Only show nodes with usable coordinates; the rest are listed as off-map
+    @nodes = all_visible.select { |_, n| mappable_pos?(n.dig('qth', 0, 'pos')) }
     @off_map_nodes = all_visible.reject { |cs, _| @nodes.key?(cs) }
   end
 
@@ -414,6 +411,25 @@ class DashboardController < ApplicationController
       next if cs.blank? || @nodes.key?(cs)
       @nodes[cs] = node.merge('_external_type' => 'twin')
     end
+  end
+
+  # Mirrors parseCoord/posLatLng in map.html.haml: plain numbers, decimal
+  # commas and a trailing N/S/E/W are accepted; out-of-range values and 0,0
+  # ("not set") are not.
+  COORD_RE = /\A\s*([-+]?\d+(?:[.,]\d+)?)\s*([NSEW])?\s*\z/i
+
+  def parse_coord(value, max)
+    m = COORD_RE.match(value.to_s) or return nil
+    n = m[1].tr(',', '.').to_f
+    n = -n if m[2]&.match?(/[SW]/i)
+    n.abs <= max ? n : nil
+  end
+
+  def mappable_pos?(pos)
+    return false unless pos.is_a?(Hash)
+    lat = parse_coord(pos['lat'], 90)
+    lng = parse_coord(pos['long'], 180)
+    !!(lat && lng) && !(lat.zero? && lng.zero?)
   end
 
   def fetch_nodes
