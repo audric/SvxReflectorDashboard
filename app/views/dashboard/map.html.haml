@@ -432,7 +432,7 @@
           if (node.nodeClass)    html += '<div class="popup-row"><i class="bi ' + iconCls + ' mr-1"></i><span>' + esc(node.nodeClass) + '</span></div>';
           if (node.nodeLocation) html += '<div class="popup-row"><i class="bi bi-geo-alt mr-1"></i><span>' + esc(node.nodeLocation) + '</span></div>';
           if (node.sysop)        html += '<div class="popup-row"><i class="bi bi-person mr-1"></i><span>' + esc(node.sysop) + '</span></div>';
-          if (node._external)    html += '<div class="popup-row" style="color:#d97706"><i class="bi bi-globe2 mr-1"></i><span>' + esc(node._external) + '</span></div>';
+          if (node._external)    html += (node._external_type === 'trunk' ? '<div class="popup-row" style="color:#06b6d4"><i class="bi bi-diagram-3 mr-1"></i>' : '<div class="popup-row" style="color:#d97706"><i class="bi bi-globe2 mr-1"></i>') + '<span>' + esc(node._external) + '</span></div>';
           return html;
         }
 
@@ -494,7 +494,7 @@
           if (rxFreq && rxFreq > 0) html += '<div class="popup-row">RX <span class="font-mono">' + parseFloat(rxFreq).toFixed(4) + ' MHz</span></div>';
           if (txFreq && txFreq > 0) html += '<div class="popup-row">TX <span class="font-mono">' + parseFloat(txFreq).toFixed(4) + ' MHz</span></div>';
           if (node.sysop)        html += '<div class="popup-row"><i class="bi bi-person mr-1"></i><span>' + esc(node.sysop) + '</span></div>';
-          if (node._external)   html += '<div class="popup-row" style="color:#d97706"><i class="bi bi-globe2 mr-1"></i><span>' + esc(node._external) + '</span></div>';
+          if (node._external)   html += (node._external_type === 'trunk' ? '<div class="popup-row" style="color:#06b6d4"><i class="bi bi-diagram-3 mr-1"></i>' : '<div class="popup-row" style="color:#d97706"><i class="bi bi-globe2 mr-1"></i>') + '<span>' + esc(node._external) + '</span></div>';
           if (node.links && node.links.length > 0) {
             html += '<div class="popup-row"><i class="bi bi-diagram-3 mr-1"></i>';
             if (node.remoteHost) html += '<span>' + esc(node.remoteHost) + '</span> ';
@@ -644,7 +644,7 @@
           if (rxFreq && rxFreq > 0) html += '<div class="popup-row">RX <span class="font-mono">' + parseFloat(rxFreq).toFixed(4) + ' MHz</span></div>';
           if (txFreq && txFreq > 0) html += '<div class="popup-row">TX <span class="font-mono">' + parseFloat(txFreq).toFixed(4) + ' MHz</span></div>';
           if (node.sysop)        html += '<div class="popup-row"><i class="bi bi-person mr-1"></i><span>' + esc(node.sysop) + '</span></div>';
-          if (node._external)   html += '<div class="popup-row" style="color:#d97706"><i class="bi bi-globe2 mr-1"></i><span>' + esc(node._external) + '</span></div>';
+          if (node._external)   html += (node._external_type === 'trunk' ? '<div class="popup-row" style="color:#06b6d4"><i class="bi bi-diagram-3 mr-1"></i>' : '<div class="popup-row" style="color:#d97706"><i class="bi bi-globe2 mr-1"></i>') + '<span>' + esc(node._external) + '</span></div>';
           if (node.links && node.links.length > 0) {
             html += '<div class="popup-row"><i class="bi bi-diagram-3 mr-1"></i>';
             if (node.remoteHost) html += '<span>' + esc(node.remoteHost) + '</span> ';
