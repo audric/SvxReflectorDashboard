@@ -264,13 +264,21 @@ class DashboardController < ApplicationController
     # Read remote peer status from Redis (cached by trunk status threads)
     # Falls back to direct fetch if Redis key is missing (e.g. after restart)
     @remote_configs = {}
+    # A failed fallback is remembered for a minute so an unreachable peer
+    # doesn't cost a connect timeout on every page load.
     trunk_names = @local_trunks.keys
-    cached = trunk_names.empty? ? {} : trunk_names.zip(redis.mget(*trunk_names.map { |n| "reflector:trunk_status:#{n}" })).to_h
+    cached = failed = {}
+    if trunk_names.any?
+      vals   = redis.mget(*trunk_names.map { |n| "reflector:trunk_status:#{n}" },
+                          *trunk_names.map { |n| "reflector:trunk_status_failed:#{n}" })
+      cached = trunk_names.zip(vals.first(trunk_names.size)).to_h
+      failed = trunk_names.zip(vals.last(trunk_names.size)).to_h
+    end
     @local_trunks.each do |name, cfg|
       data = cached[name]
       if data
         @remote_configs[name] = JSON.parse(data)
-      elsif cfg['STATUS_URL'].present?
+      elsif cfg['STATUS_URL'].present? && !failed[name]
         begin
           uri = URI.parse(cfg['STATUS_URL'])
           http = Net::HTTP.new(uri.host.delete('[]'), uri.port)
@@ -282,8 +290,11 @@ class DashboardController < ApplicationController
             parsed = JSON.parse(res.body)
             redis.set("reflector:trunk_status:#{name}", parsed.to_json, ex: 60)
             @remote_configs[name] = parsed
+          else
+            redis.set("reflector:trunk_status_failed:#{name}", res.code, ex: 60)
           end
         rescue => e
+          redis.set("reflector:trunk_status_failed:#{name}", '1', ex: 60) rescue nil
           Rails.logger.debug "[Trunks] Fallback fetch for #{name} failed: #{e.message}"
         end
       end
@@ -338,18 +349,32 @@ class DashboardController < ApplicationController
     stop_to_start = { 'talking_stop' => 'talking_start',
                       'remote_talk_stop' => 'remote_talk_start' }
     @durations = {}
+    legacy = []
     @recent_events.select { |ev| stop_to_start.key?(ev.event_type) }.each do |stop_ev|
       if stop_ev.duration_ms
         @durations[stop_ev.id] = (stop_ev.duration_ms / 1000.0).round
-        next
+      else
+        legacy << stop_ev
       end
-      start_ev = NodeEvent.where(callsign: stop_ev.callsign, event_type: stop_to_start[stop_ev.event_type])
-                          .where('created_at < ?', stop_ev.created_at)
-                          .order(created_at: :desc)
-                          .first
-      if start_ev
-        @durations[stop_ev.id] = (stop_ev.created_at - start_ev.created_at).round
+    end
+    return if legacy.empty?
+
+    # One time-bounded query for all the candidate starts instead of a lookup
+    # per stop. The created_at index is forced: left to itself SQLite picks a
+    # single-column callsign/event_type index and walks that node's whole
+    # history. A start more than an hour before its stop is not a real match.
+    times  = legacy.map(&:created_at)
+    starts = NodeEvent.from('node_events INDEXED BY index_node_events_on_created_at')
+                      .where(event_type: stop_to_start.values, callsign: legacy.map(&:callsign).uniq)
+                      .where(created_at: (times.min - 1.hour)..times.max)
+                      .order(created_at: :desc)
+                      .pluck(:callsign, :event_type, :created_at)
+    legacy.each do |stop_ev|
+      want  = stop_to_start[stop_ev.event_type]
+      start = starts.find do |cs, type, at|
+        cs == stop_ev.callsign && type == want && at < stop_ev.created_at && at >= stop_ev.created_at - 1.hour
       end
+      @durations[stop_ev.id] = (stop_ev.created_at - start[2]).round if start
     end
   end
 
