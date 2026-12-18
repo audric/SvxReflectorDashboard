@@ -79,8 +79,8 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,mode=max,scope=web
 
   build-audio-bridge:
     runs-on: ubuntu-latest
@@ -116,8 +116,8 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=audio-bridge
+          cache-to: type=gha,mode=max,scope=audio-bridge
 
   build-xlx-bridge:
     runs-on: ubuntu-latest
@@ -153,8 +153,8 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=xlx-bridge
+          cache-to: type=gha,mode=max,scope=xlx-bridge
 
   build-dmr-bridge:
     runs-on: ubuntu-latest
@@ -190,8 +190,8 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=dmr-bridge
+          cache-to: type=gha,mode=max,scope=dmr-bridge
 
   build-ysf-bridge:
     runs-on: ubuntu-latest
@@ -227,8 +227,8 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=ysf-bridge
+          cache-to: type=gha,mode=max,scope=ysf-bridge
 
   build-allstar-bridge:
     runs-on: ubuntu-latest
@@ -264,8 +264,8 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=allstar-bridge
+          cache-to: type=gha,mode=max,scope=allstar-bridge
 
   build-zello-bridge:
     runs-on: ubuntu-latest
@@ -301,8 +301,8 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=zello-bridge
+          cache-to: type=gha,mode=max,scope=zello-bridge
 
   build-iax-bridge:
     runs-on: ubuntu-latest
@@ -338,8 +338,8 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=iax-bridge
+          cache-to: type=gha,mode=max,scope=iax-bridge
 
   build-sip-bridge:
     runs-on: ubuntu-latest
@@ -375,8 +375,8 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=sip-bridge
+          cache-to: type=gha,mode=max,scope=sip-bridge
 
   build-mumble-bridge:
     runs-on: ubuntu-latest
@@ -412,8 +412,8 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=mumble-bridge
+          cache-to: type=gha,mode=max,scope=mumble-bridge
 
   build-usrp-bridge:
     runs-on: ubuntu-latest
@@ -449,8 +449,8 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=usrp-bridge
+          cache-to: type=gha,mode=max,scope=usrp-bridge
 
   # mumble compiles zeroc-ice from source (no cp312 wheel), which is
   # pathologically slow under QEMU arm64 emulation. Build each arch on its own
