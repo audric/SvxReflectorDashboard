@@ -391,10 +391,11 @@
                 - if rx_ports.any?
                   .mb-2{id: "node-#{callsign}-rx-section"}
                     - rx_ports.each do |port, rx|
-                      - siglev   = rx['siglev']
                       - sql_open = rx['sql_open']
+                      -# A level reported with the squelch closed is a leftover reading: show it as zero
+                      - siglev   = rx['siglev']
+                      - siglev   = (siglev >= 0 ? 0 : nil) if siglev && sql_open == false
                       - pct      = siglev.nil? ? 0 : (siglev < 0 ? [[((siglev + 120) / 100.0 * 100).round, 0].max, 100].min : [[siglev.to_i, 0].max, 100].min)
-                      -# A level reported with the squelch closed is a leftover reading: show it greyed out
                       - bar_col  = sql_open == false ? 'gray' : (pct > 66 ? 'green' : (pct > 33 ? 'yellow' : 'red'))
                       %div{id: "node-#{callsign}-rx-#{port}"}
                         .flex.justify-between.items-center
@@ -491,14 +492,14 @@
                     - if rx_ports.any? { |_, r| r['siglev'] }
                       .flex.flex-col.gap-1
                         - rx_ports.each do |port_name, rx_data|
-                          - sig = rx_data['siglev']
-                          - next unless sig
+                          - next unless rx_data['siglev']
+                          - sig = rx_data['sql_open'] == false ? 0 : rx_data['siglev']
                           - pct = sig < 0 ? [[((sig + 120) / 100.0 * 100).round, 0].max, 100].min : [[sig.to_i, 0].max, 100].min
                           - bar_col = rx_data['sql_open'] == false ? 'gray' : (pct > 66 ? 'green' : (pct > 33 ? 'yellow' : 'red'))
                           .flex.items-center.gap-2
                             .h-1.5.rounded-full.bg-ghborder2{style: "width:150px"}
                               .h-full.rounded-full{class: "bg-#{bar_col}-500", style: "width:#{pct}%"}
-                            %span.font-mono.text-gray-500{style: "font-size:.7rem"}= "#{sig.round}#{sig < 0 ? ' dBm' : '%'}"
+                            %span.font-mono.text-gray-500{style: "font-size:.7rem"}= (rx_data['sql_open'] == false && rx_data['siglev'] < 0) ? '—' : "#{sig.round}#{sig < 0 ? ' dBm' : '%'}"
                             - if rx_ports.size > 1
                               %span.text-gray-500{style: "font-size:.65rem"}= "#{port_name}#{rx_data['name'].present? ? ' ' + rx_data['name'] : ''}"
                     - else
@@ -657,7 +658,16 @@
           return Math.max(0, Math.min(100, val));
         }
 
-        // A level reported with the squelch closed is a leftover reading: grey it out
+        // A level reported with the squelch closed is a leftover reading: show it
+        // as zero (or no value for dBm readings) and grey
+        function shownSiglev(val, sqlOpen) {
+          if (sqlOpen === false && val !== null && val !== undefined) return val >= 0 ? 0 : null;
+          return val;
+        }
+        function siglevText(val) {
+          return (val !== null && val !== undefined) ? Math.round(val) + (val < 0 ? ' dBm' : '%') : '\u2014';
+        }
+
         function siglevColor(pct, sqlOpen) {
           if (sqlOpen === false) return 'gray';
           return pct > 66 ? 'green' : (pct > 33 ? 'yellow' : 'red');
@@ -747,8 +757,8 @@
             var rx = n.qth[0].rx;
             Object.keys(rx).forEach(function (port) {
               var rxData  = rx[port];
-              var siglev  = rxData.siglev;
               var sqlOpen = rxData.sql_open;
+              var siglev  = shownSiglev(rxData.siglev, sqlOpen);
 
               var pct = siglevPct(siglev);
               var col = siglevColor(pct, sqlOpen);
@@ -761,8 +771,8 @@
 
               var sigVal = document.getElementById('node-' + callsign + '-siglev-' + port);
               if (sigVal) sigVal.classList.toggle('text-gray-500', sqlOpen === false);
-              if (sigVal && siglev !== null && siglev !== undefined) {
-                sigVal.textContent = Math.round(siglev) + (siglev < 0 ? ' dBm' : '%');
+              if (sigVal && (sqlOpen === false || (siglev !== null && siglev !== undefined))) {
+                sigVal.textContent = siglevText(siglev);
               }
 
               var squelch = document.getElementById('node-' + callsign + '-squelch-' + port);
@@ -1035,7 +1045,7 @@
             h += '<div class="mb-2" id="node-' + cs + '-rx-section">';
             rxPorts.forEach(function (pr) {
               var port = pr[0]; var rx = pr[1];
-              var pct = siglevPct(rx.siglev); var col = siglevColor(pct, rx.sql_open);
+              var lev = shownSiglev(rx.siglev, rx.sql_open); var pct = siglevPct(lev); var col = siglevColor(pct, rx.sql_open);
               h += '<div id="node-' + cs + '-rx-' + esc(port) + '">' +
                    '<div class="flex justify-between items-center"><span>' +
                    '<i class="bi bi-reception-4 mr-1"></i>RX-' + esc(port) +
@@ -1045,7 +1055,7 @@
                      : '') +
                    '</span>' +
                    '<span class="font-mono' + (rx.sql_open === false ? ' text-gray-500' : '') + '" id="node-' + cs + '-siglev-' + esc(port) + '">' +
-                   (rx.siglev !== null && rx.siglev !== undefined ? Math.round(rx.siglev) + (rx.siglev < 0 ? ' dBm' : '%') : '\u2014') + '</span></div>' +
+                   siglevText(lev) + '</span></div>' +
                    '<div class="siglev-bar mb-1"><div class="siglev-fill bg-' + col + '-500" id="node-' + cs + '-sigbar-' + esc(port) + '" style="width:' + pct + '%"></div></div>' +
                    '</div>';
             });
@@ -1302,11 +1312,12 @@
           var multi = rxPorts.length > 1;
           var sig = '<div class="flex flex-col gap-1">';
           rxPorts.forEach(function(rp) {
-            var pct = rp.sig < 0 ? Math.max(0, Math.min(100, Math.round((rp.sig + 120) / 100 * 100))) : Math.max(0, Math.min(100, rp.sig));
+            var lev = shownSiglev(rp.sig, rp.sqlOpen);
+            var pct = Math.round(siglevPct(lev));
             var bc = siglevColor(pct, rp.sqlOpen);
             sig += '<div class="flex items-center gap-2">';
             sig += '<div class="h-1.5 rounded-full bg-ghborder2" style="width:150px"><div class="h-full rounded-full bg-' + bc + '-500" style="width:' + pct + '%"></div></div>';
-            sig += '<span class="font-mono text-gray-500" style="font-size:.7rem">' + Math.round(rp.sig) + (rp.sig < 0 ? ' dBm' : '%') + '</span>';
+            sig += '<span class="font-mono text-gray-500" style="font-size:.7rem">' + siglevText(lev) + '</span>';
             if (multi) sig += '<span class="text-gray-500" style="font-size:.65rem">' + esc(rp.port) + (rp.label ? ' ' + esc(rp.label) : '') + '</span>';
             sig += '</div>';
           });
