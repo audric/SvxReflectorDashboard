@@ -274,8 +274,18 @@
         legend.addTo(map);
 
         // ── Filter control ─────────────────────────────────────────────────────────
-        var currentTypeFilter = 'all';
-        var currentSourceFilter = 'network';
+        // Opens on this reflector's network (local + trunk) repeaters; a visitor's
+        // own choice is remembered in their browser.
+        function storedFilter(key, fallback) {
+          try { return localStorage.getItem(key) || fallback; } catch (e) { return fallback; }
+        }
+        function storeFilter(key, value) {
+          try { localStorage.setItem(key, value); } catch (e) {}
+        }
+        var preferredTypeFilter = storedFilter('mapTypeFilter', 'repeater');
+        var currentTypeFilter = preferredTypeFilter;
+        var currentSourceFilter = storedFilter('mapSourceFilter', 'network');
+        if (['all', 'network', 'local', 'trunk', 'svx'].indexOf(currentSourceFilter) < 0) currentSourceFilter = 'network';
         var markerMeta = {}; // cs → { nodeClass, source }
 
         var filterCtrl = L.control({ position: 'topleft' });
@@ -308,11 +318,11 @@
                      '<div class="filter-body' + (startCollapsed ? ' collapsed' : '') + '" id="filter-body" style="max-height:500px">';
           html += '<div class="filter-title">Source</div><div class="source-btns">';
           sourceTypes.forEach(function(st) {
-            html += '<button class="map-filter-btn' + (st[0] === 'network' ? ' active' : '') + '" data-source="' + st[0] + '">' + st[1] + '</button>';
+            html += '<button class="map-filter-btn' + (st[0] === currentSourceFilter ? ' active' : '') + '" data-source="' + st[0] + '">' + st[1] + '</button>';
           });
           html += '</div><div class="filter-title">Type</div><div class="type-btns">';
           nodeTypes.forEach(function(nt) {
-            html += '<button class="map-filter-btn' + (nt[0] === 'all' ? ' active' : '') + '" data-type="' + nt[0] + '">' + nt[1] + '</button>';
+            html += '<button class="map-filter-btn' + (nt[0] === currentTypeFilter ? ' active' : '') + '" data-type="' + nt[0] + '">' + nt[1] + '</button>';
           });
           html += '</div></div>';
           div.innerHTML = html;
@@ -329,14 +339,15 @@
           div.querySelectorAll('[data-source]').forEach(function(btn) {
             btn.addEventListener('click', function() {
               currentSourceFilter = btn.dataset.source;
+              storeFilter('mapSourceFilter', currentSourceFilter);
               div.querySelectorAll('[data-source]').forEach(function(b) { b.classList.toggle('active', b.dataset.source === currentSourceFilter); });
               applyMapFilters();
             });
           });
           div.querySelectorAll('[data-type]').forEach(function(btn) {
             btn.addEventListener('click', function() {
-              currentTypeFilter = btn.dataset.type;
-              div.querySelectorAll('[data-type]').forEach(function(b) { b.classList.toggle('active', b.dataset.type === currentTypeFilter); });
+              preferredTypeFilter = currentTypeFilter = btn.dataset.type;
+              storeFilter('mapTypeFilter', preferredTypeFilter);
               applyMapFilters();
             });
           });
@@ -349,6 +360,21 @@
           if (filter === 'all') return true;
           if (filter === 'network') return source === 'local' || source === 'trunk';
           return source === filter;
+        }
+
+        // Whether a marker matches the selected source and type.
+        function matchesFilters(key) {
+          var meta = markerMeta[key];
+          if (!meta) return false;
+          return sourceMatches(meta.source, currentSourceFilter) &&
+                 (currentTypeFilter === 'all' || meta.nodeClass === currentTypeFilter);
+        }
+
+        // A node that is talking stays on the map whatever its type.
+        function isShown(key) {
+          var meta = markerMeta[key];
+          if (!meta || !sourceMatches(meta.source, currentSourceFilter)) return false;
+          return matchesFilters(key) || !!(nodes[key] && nodes[key].isTalker);
         }
 
         function applyMapFilters() {
@@ -373,20 +399,14 @@
             }
           });
 
-          // If current type filter has no markers, reset to 'all'
-          if (currentTypeFilter !== 'all' && !typeCounts[currentTypeFilter]) {
-            currentTypeFilter = 'all';
-            typeBtns.forEach(function(b) { b.classList.toggle('active', b.dataset.type === 'all'); });
-          }
+          // Show everything while the chosen type has no markers
+          currentTypeFilter = (preferredTypeFilter === 'all' || typeCounts[preferredTypeFilter]) ? preferredTypeFilter : 'all';
+          typeBtns.forEach(function(b) { b.classList.toggle('active', b.dataset.type === currentTypeFilter); });
 
           // Apply visibility
           Object.keys(markersByCs).forEach(function(cs) {
-            var meta = markerMeta[cs];
-            if (!meta) return;
-            var typeMatch = currentTypeFilter === 'all' || meta.nodeClass === currentTypeFilter;
-            var sourceMatch = sourceMatches(meta.source, currentSourceFilter);
-            var visible = typeMatch && sourceMatch;
-            if (visible) {
+            if (!markerMeta[cs]) return;
+            if (isShown(cs)) {
               if (!map.hasLayer(markersByCs[cs])) markersByCs[cs].addTo(map);
               if (nodes[cs] && nodes[cs].isTalker) markersByCs[cs].openPopup();
             } else {
@@ -459,9 +479,6 @@
         }
 
         // ── Place markers ──────────────────────────────────────────────────────────
-        // The opening view fits this reflector's network (local + trunk nodes);
-        // external SVX reflectors are shown but don't widen it.
-        var bounds = [];
         var markersByCs = {};
 
         Object.keys(nodes).forEach(function (cs) {
@@ -528,7 +545,6 @@
             nodeClass: (node.nodeClass || '').toLowerCase(),
             source: node._external_type === 'trunk' ? 'trunk' : (node._external_type === 'svx' ? 'svx' : 'local')
           };
-          if (node._external_type !== 'svx') bounds.push([lat, lng]);
 
           // Place receiver markers for additional qth entries (rx-only sites)
           placeReceiverMarkers(cs, node);
@@ -568,15 +584,7 @@
             marker.on('mouseout', function() { this.closePopup(); });
             markersByCs[rxId] = marker;
             markerMeta[rxId] = { nodeClass: 'receiver', source: source };
-            if (node._external_type !== 'svx') bounds.push([rlat, rlng]);
           }
-        }
-
-        // Fit map to network markers or default to Europe
-        if (bounds.length > 0) {
-          map.fitBounds(bounds, { padding: [40, 40], maxZoom: 7 });
-        } else {
-          map.setView([48, 10], 5);
         }
 
         // ── Off-map indicator (updates with source filter) ─────────────────────────
@@ -619,8 +627,19 @@
           }
         }
 
-        // Apply default filter (network = local + trunk) — also updates off-map box
+        // Apply the opening filters — also updates off-map box
         applyMapFilters();
+
+        // Fit the opening view to the markers the filters select, or default to Europe
+        var bounds = [];
+        Object.keys(markersByCs).forEach(function (key) {
+          if (matchesFilters(key)) bounds.push(markersByCs[key].getLatLng());
+        });
+        if (bounds.length > 0) {
+          map.fitBounds(bounds, { padding: [40, 40], maxZoom: 7 });
+        } else {
+          map.setView([48, 10], 5);
+        }
 
         // Open popup for any node already talking at page load
         Object.keys(markersByCs).forEach(function (cs) {
@@ -695,15 +714,14 @@
             markersByCs[cs] = marker;
           }
           // Respect active filters
-          var meta = markerMeta[cs];
-          var typeMatch = currentTypeFilter === 'all' || meta.nodeClass === currentTypeFilter;
-          var sourceMatch = sourceMatches(meta.source, currentSourceFilter);
-          if (typeMatch && sourceMatch) {
+          nodes[cs] = node;
+          var shown = isShown(cs);
+          if (shown) {
             if (!map.hasLayer(markersByCs[cs])) markersByCs[cs].addTo(map);
           } else {
             if (map.hasLayer(markersByCs[cs])) markersByCs[cs].remove();
           }
-          if (node.isTalker && typeMatch && sourceMatch) {
+          if (node.isTalker && shown) {
             markersByCs[cs].openPopup();
           } else {
             markersByCs[cs].closePopup();
@@ -720,10 +738,7 @@
           // Apply filters to newly placed receiver markers
           Object.keys(markersByCs).forEach(function(key) {
             if (key.indexOf(cs + '/rx') !== 0) return;
-            var m = markerMeta[key];
-            var tMatch = currentTypeFilter === 'all' || m.nodeClass === currentTypeFilter;
-            var sMatch = sourceMatches(m.source, currentSourceFilter);
-            if (tMatch && sMatch) {
+            if (matchesFilters(key)) {
               if (!map.hasLayer(markersByCs[key])) markersByCs[key].addTo(map);
             } else {
               if (map.hasLayer(markersByCs[key])) markersByCs[key].remove();
