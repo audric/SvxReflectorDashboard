@@ -459,8 +459,8 @@
         }
 
         // ── Place markers ──────────────────────────────────────────────────────────
-        // Only this reflector's own nodes set the opening view; trunk and external
-        // nodes span the globe and would zoom it out to the whole world.
+        // The opening view fits this reflector's network (local + trunk nodes);
+        // external SVX reflectors are shown but don't widen it.
         var bounds = [];
         var markersByCs = {};
 
@@ -528,7 +528,7 @@
             nodeClass: (node.nodeClass || '').toLowerCase(),
             source: node._external_type === 'trunk' ? 'trunk' : (node._external_type === 'svx' ? 'svx' : 'local')
           };
-          if (!node._external_type) bounds.push([lat, lng]);
+          if (node._external_type !== 'svx') bounds.push([lat, lng]);
 
           // Place receiver markers for additional qth entries (rx-only sites)
           placeReceiverMarkers(cs, node);
@@ -568,11 +568,11 @@
             marker.on('mouseout', function() { this.closePopup(); });
             markersByCs[rxId] = marker;
             markerMeta[rxId] = { nodeClass: 'receiver', source: source };
-            if (!node._external_type) bounds.push([rlat, rlng]);
+            if (node._external_type !== 'svx') bounds.push([rlat, rlng]);
           }
         }
 
-        // Fit map to local markers or default to Europe
+        // Fit map to network markers or default to Europe
         if (bounds.length > 0) {
           map.fitBounds(bounds, { padding: [40, 40], maxZoom: 7 });
         } else {
