@@ -27,6 +27,36 @@ permissions:
   packages: write
 
 jobs:
+  # Lists the top-level directories touched by this push, so that an image is
+  # only rebuilt when its own sources changed. Tags, manual runs and changes
+  # to this workflow rebuild everything.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      dirs: ${{ steps.diff.outputs.dirs }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: List changed directories
+        id: diff
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != push ] || [ "$GITHUB_REF_TYPE" != branch ] \
+             || ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+            echo "dirs=all" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files=$(git diff --name-only "$BEFORE" "$GITHUB_SHA")
+          if grep -qx '.github/workflows/docker.yml' <<< "$files"; then
+            echo "dirs=all" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          dirs=$(grep / <<< "$files" | cut -d/ -f1 | sort -u | tr '\n' ',' || true)
+          echo "dirs=,${dirs}" >> "$GITHUB_OUTPUT"
+
   build-web:
     runs-on: ubuntu-latest
     steps:
@@ -83,6 +113,8 @@ jobs:
           cache-to: type=gha,mode=max,scope=web
 
   build-audio-bridge:
+    needs: changes
+    if: needs.changes.outputs.dirs == 'all' || contains(needs.changes.outputs.dirs, ',audio_bridge,')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -120,6 +152,8 @@ jobs:
           cache-to: type=gha,mode=max,scope=audio-bridge
 
   build-xlx-bridge:
+    needs: changes
+    if: needs.changes.outputs.dirs == 'all' || contains(needs.changes.outputs.dirs, ',xlx_bridge,')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -157,6 +191,8 @@ jobs:
           cache-to: type=gha,mode=max,scope=xlx-bridge
 
   build-dmr-bridge:
+    needs: changes
+    if: needs.changes.outputs.dirs == 'all' || contains(needs.changes.outputs.dirs, ',dmr_bridge,')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -194,6 +230,8 @@ jobs:
           cache-to: type=gha,mode=max,scope=dmr-bridge
 
   build-ysf-bridge:
+    needs: changes
+    if: needs.changes.outputs.dirs == 'all' || contains(needs.changes.outputs.dirs, ',ysf_bridge,')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -231,6 +269,8 @@ jobs:
           cache-to: type=gha,mode=max,scope=ysf-bridge
 
   build-allstar-bridge:
+    needs: changes
+    if: needs.changes.outputs.dirs == 'all' || contains(needs.changes.outputs.dirs, ',allstar_bridge,')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -268,6 +308,8 @@ jobs:
           cache-to: type=gha,mode=max,scope=allstar-bridge
 
   build-zello-bridge:
+    needs: changes
+    if: needs.changes.outputs.dirs == 'all' || contains(needs.changes.outputs.dirs, ',zello_bridge,')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -305,6 +347,8 @@ jobs:
           cache-to: type=gha,mode=max,scope=zello-bridge
 
   build-iax-bridge:
+    needs: changes
+    if: needs.changes.outputs.dirs == 'all' || contains(needs.changes.outputs.dirs, ',iax_bridge,')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -342,6 +386,8 @@ jobs:
           cache-to: type=gha,mode=max,scope=iax-bridge
 
   build-sip-bridge:
+    needs: changes
+    if: needs.changes.outputs.dirs == 'all' || contains(needs.changes.outputs.dirs, ',sip_bridge,')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -379,6 +425,8 @@ jobs:
           cache-to: type=gha,mode=max,scope=sip-bridge
 
   build-mumble-bridge:
+    needs: changes
+    if: needs.changes.outputs.dirs == 'all' || contains(needs.changes.outputs.dirs, ',mumble_bridge,')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -416,6 +464,8 @@ jobs:
           cache-to: type=gha,mode=max,scope=mumble-bridge
 
   build-usrp-bridge:
+    needs: changes
+    if: needs.changes.outputs.dirs == 'all' || contains(needs.changes.outputs.dirs, ',usrp_bridge,')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -456,6 +506,8 @@ jobs:
   # pathologically slow under QEMU arm64 emulation. Build each arch on its own
   # NATIVE runner and stitch the digests into one multi-arch manifest at the end.
   build-mumble:
+    needs: changes
+    if: needs.changes.outputs.dirs == 'all' || contains(needs.changes.outputs.dirs, ',mumble,')
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
