@@ -208,34 +208,23 @@ class DashboardController < ApplicationController
       .transform_values(&:size)
       .sort_by { |_, count| -count }
 
-    # ── Historical aggregates — cached 30s per (period, cluster_tg set) ──
-    # Heavy work (LAG-window airtime SQL + group/count queries) runs once per
-    # cache window; the airtime LAG query is materialized exactly once and
-    # the six derived aggregates are computed in Ruby.
-    @period = params[:period].presence_in(%w[all day week month year]) || 'day'
-    cache_key = "stats:hist:#{@period}:#{Array(@cluster_tgs).sort.join(',')}"
-    hist = Rails.cache.fetch(cache_key, expires_in: 30.seconds) do
-      compute_historical_stats(@period, Array(@cluster_tgs))
-    end
+    # ── Historical aggregates (cached; long periods refreshed in the background) ──
+    @period = params[:period].presence_in(HistoricalStats::PERIODS) || 'day'
+    hist = HistoricalStats.fetch(@period, Array(@cluster_tgs))
     hist.each { |k, v| instance_variable_set("@#{k}", v) }
 
     # Live-data-dependent split (depends on current bridge classification, so
-    # not part of the historical cache).
-    scope = NodeEvent.by_period(@period)
-    @top_nodes   = scope.talks.where(callsign: node_callsigns.to_a).group(:callsign).order('count_all DESC').limit(20).count
-    @top_bridges = scope.talks.where(callsign: bridge_callsigns.to_a).group(:callsign).order('count_all DESC').limit(20).count
+    # derived here from the cached per-callsign totals).
+    top20 = ->(by_cs, set) { by_cs.select { |cs, _| set.include?(cs) }.sort_by { |_, v| -v }.first(20).to_h }
+    @top_nodes   = top20.call(@talks_by_cs, node_callsigns)
+    @top_bridges = top20.call(@talks_by_cs, bridge_callsigns)
     @top_nodes_airtime   = @airtime_by_cs.slice(*@top_nodes.keys)
     @top_bridges_airtime = @airtime_by_cs.slice(*@top_bridges.keys)
 
-    nodes_air_keys           = @airtime_by_cs.select { |k, _| node_callsigns.include?(k) }.sort_by { |_, ms| -ms }.first(20).map(&:first)
-    nodes_air_counts         = scope.talks.where(callsign: nodes_air_keys).group(:callsign).count
-    @top_nodes_alt           = nodes_air_keys.each_with_object({}) { |k, h| h[k] = nodes_air_counts[k] || 0 }
-    @top_nodes_alt_airtime   = nodes_air_keys.each_with_object({}) { |k, h| h[k] = @airtime_by_cs[k] || 0 }
-
-    bridges_air_keys         = @airtime_by_cs.select { |k, _| bridge_callsigns.include?(k) }.sort_by { |_, ms| -ms }.first(20).map(&:first)
-    bridges_air_counts       = scope.talks.where(callsign: bridges_air_keys).group(:callsign).count
-    @top_bridges_alt         = bridges_air_keys.each_with_object({}) { |k, h| h[k] = bridges_air_counts[k] || 0 }
-    @top_bridges_alt_airtime = bridges_air_keys.each_with_object({}) { |k, h| h[k] = @airtime_by_cs[k] || 0 }
+    @top_nodes_alt_airtime   = top20.call(@airtime_by_cs, node_callsigns)
+    @top_nodes_alt           = @top_nodes_alt_airtime.keys.index_with { |k| @talks_by_cs[k] || 0 }
+    @top_bridges_alt_airtime = top20.call(@airtime_by_cs, bridge_callsigns)
+    @top_bridges_alt         = @top_bridges_alt_airtime.keys.index_with { |k| @talks_by_cs[k] || 0 }
 
     # ── Web users ─ Redis SCAN (non-blocking) + 30s cache ──────────────
     users = Rails.cache.fetch("stats:users", expires_in: 30.seconds) do
@@ -535,69 +524,5 @@ class DashboardController < ApplicationController
   rescue => e
     Rails.logger.warn "[ExternalReflectors] Failed to fetch #{url}: #{e.message}"
     nil
-  end
-
-  # Heavy historical aggregates used by #stats. Cached upstream — runs ~6
-  # SQL queries (was 16; the airtime materialization collapsed 6→1) plus a
-  # bunch of Ruby grouping. Returns a Hash of @ivar-friendly keys.
-  def compute_historical_stats(period, cluster_tgs)
-    scope = NodeEvent.by_period(period)
-
-    # Single LAG()-window materialization for airtime. Six downstream
-    # aggregates derive from this in Ruby.
-    records = NodeEvent.airtime_records(period: period)
-
-    airtime_by_cs  = records.group_by { |r| r['callsign'] }
-                            .transform_values { |arr| arr.sum { |r| r['effective_ms'].to_i } }
-    airtime_by_tg  = records.reject { |r| r['tg'].to_i == 0 }
-                            .group_by { |r| r['tg'].to_i }
-                            .transform_values { |arr| arr.sum { |r| r['effective_ms'].to_i } }
-    airtime_by_src = records.reject { |r| r['source'].to_s.empty? }
-                            .group_by { |r| r['source'] }
-                            .transform_values { |arr| arr.sum { |r| r['effective_ms'].to_i } }
-
-    total_ms      = airtime_by_cs.values.sum
-    avg_ms        = records.empty? ? nil : (total_ms / records.size)
-    longest       = records.max_by { |r| r['effective_ms'].to_i }
-    hist_longest  = longest && { callsign: longest['callsign'], ms: longest['effective_ms'].to_i }
-
-    top_talkers = scope.talks.group(:callsign).order('count_all DESC').limit(20).count
-    top_tgs     = scope.talks.where.not(tg: [0, nil]).group(:tg).order('count_all DESC').limit(20).count
-
-    talkers_air_keys        = airtime_by_cs.sort_by { |_, ms| -ms }.first(20).map(&:first)
-    talkers_air_counts      = scope.talks.where(callsign: talkers_air_keys).group(:callsign).count
-    top_talkers_alt         = talkers_air_keys.each_with_object({}) { |k, h| h[k] = talkers_air_counts[k] || 0 }
-    top_talkers_alt_airtime = talkers_air_keys.each_with_object({}) { |k, h| h[k] = airtime_by_cs[k] || 0 }
-
-    tgs_air_keys        = airtime_by_tg.sort_by { |_, ms| -ms }.first(20).map(&:first)
-    tgs_air_counts      = scope.talks.where.not(tg: [0, nil]).where(tg: tgs_air_keys).group(:tg).count
-    top_tgs_alt         = tgs_air_keys.each_with_object({}) { |k, h| h[k] = tgs_air_counts[k] || 0 }
-    top_tgs_alt_airtime = tgs_air_keys.each_with_object({}) { |k, h| h[k] = airtime_by_tg[k] || 0 }
-
-    trunk_traffic    = scope.where.not(source: [nil, '']).group(:source).order('count_all DESC').count
-    cluster_tg_usage = cluster_tgs.any? ? scope.talks.where(tg: cluster_tgs).group(:tg).order('count_all DESC').count : {}
-
-    {
-      hist_talks:               scope.talks.count,
-      hist_tg_joins:            scope.tg_joins.count,
-      hist_unique_nodes:        scope.talks.distinct.count(:callsign),
-      hist_unique_tgs:          scope.talks.where.not(tg: [0, nil]).distinct.count(:tg),
-      top_talkers:              top_talkers,
-      top_tgs:                  top_tgs,
-      hist_airtime_ms:          total_ms,
-      hist_avg_tx_ms:           avg_ms,
-      hist_longest:             hist_longest,
-      top_talkers_airtime:      airtime_by_cs.slice(*top_talkers.keys),
-      top_tgs_airtime:          airtime_by_tg.slice(*top_tgs.keys),
-      top_talkers_alt:          top_talkers_alt,
-      top_talkers_alt_airtime:  top_talkers_alt_airtime,
-      top_tgs_alt:              top_tgs_alt,
-      top_tgs_alt_airtime:      top_tgs_alt_airtime,
-      trunk_traffic:            trunk_traffic,
-      trunk_traffic_airtime:    airtime_by_src.slice(*trunk_traffic.keys),
-      cluster_tg_usage:         cluster_tg_usage,
-      cluster_tg_usage_airtime: airtime_by_tg.slice(*cluster_tg_usage.keys),
-      airtime_by_cs:            airtime_by_cs,
-    }
   end
 end

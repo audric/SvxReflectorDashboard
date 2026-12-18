@@ -10,3 +10,6 @@ production:
     class: RefreshDmrIdsJob
     args: [ensure]
     schedule: every 10 minutes
+  refresh_stats:
+    class: RefreshStatsJob
+    schedule: every 15 minutes

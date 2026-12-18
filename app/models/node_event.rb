@@ -43,11 +43,16 @@ class NodeEvent < ApplicationRecord
   # Real duration_ms from MQTT is never capped.
   BACKFILL_CAP_SECONDS = 600
 
-  # Materializes effective_ms_sql once and returns an Array<Hash> with the
-  # keys "callsign", "tg", "source", "effective_ms". Lets callers compute
-  # several aggregates in Ruby without rerunning the LAG() window query.
-  def self.airtime_records(period: 'all')
-    sql = "SELECT callsign, tg, source, effective_ms FROM (#{effective_ms_sql(period)}) t"
+  # Airtime grouped by (callsign, tg, source): one row per combination with
+  # "effective_ms" (total), "tx_count" and "longest_ms". Aggregating in SQL
+  # keeps the result small even when the period covers millions of events.
+  def self.airtime_groups(period: 'all')
+    sql = <<~SQL
+      SELECT callsign, tg, source,
+             SUM(effective_ms) AS effective_ms, COUNT(*) AS tx_count, MAX(effective_ms) AS longest_ms
+        FROM (#{effective_ms_sql(period)}) t
+       GROUP BY callsign, tg, source
+    SQL
     connection.select_all(sql).to_a
   end
 
