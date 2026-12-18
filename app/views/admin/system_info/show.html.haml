@@ -1371,6 +1371,8 @@
         } catch (e) {}
         // Start/stop debug polling based on tab
         if (tab === 'debug' && !debugStarted) { startDebug(); }
+        // Stop polling Redis when leaving the debug tab
+        if (tab !== 'debug' && debugInterval) { clearInterval(debugInterval); debugInterval = null; debugStarted = false; }
         if (tab === 'changelog') { loadChangelog(); }
         if (tab === 'mqtt' && !mqttStarted) { startMqtt(); }
         if (tab !== 'mqtt') { stopMqttAuto(); }
@@ -1675,6 +1677,9 @@
               valHtml = '<details><summary class="cursor-pointer text-ghmuted">' + esc(val.substring(0, 200)) + '...</summary><div class="mt-2">' + esc(val) + '</div></details>';
             } else {
               valHtml = esc(val);
+            }
+            if (e.truncated) {
+              valHtml += ' <a class="text-cyan-400 hover:underline whitespace-nowrap" target="_blank" href="/admin/debug.json?key=' + encodeURIComponent(e.key) + (currentDb !== null ? '&db=' + encodeURIComponent(currentDb) : '') + '">full value</a>';
             }
 
             html += '<tr class="border-b border-ghborder2 hover:bg-ghcard">' +

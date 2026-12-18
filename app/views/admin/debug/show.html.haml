@@ -146,6 +146,9 @@
             } else {
               valHtml = esc(val);
             }
+            if (e.truncated) {
+              valHtml += ' <a class="text-cyan-400 hover:underline whitespace-nowrap" target="_blank" href="/admin/debug.json?key=' + encodeURIComponent(e.key) + '' + '">full value</a>';
+            }
 
             html += '<tr class="border-b border-ghborder2 hover:bg-ghcard">' +
               '<td class="py-2 px-3 font-mono font-bold text-cyan-400 whitespace-nowrap">' + esc(e.key) + '</td>' +

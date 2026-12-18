@@ -250,42 +250,14 @@ class DashboardController < ApplicationController
     @local_prefix = @local_config.global['LOCAL_PREFIX']
     @local_aliases = parse_local_aliases(@local_config)
 
-    # Read remote peer status from Redis (cached by trunk status threads)
-    # Falls back to direct fetch if Redis key is missing (e.g. after restart)
+    # Remote peer status comes from Redis only: the poller's trunk status
+    # threads refresh it every few seconds. Fetching it here as well made an
+    # unreachable peer cost a connect timeout inside the request.
     @remote_configs = {}
-    # A failed fallback is remembered for a minute so an unreachable peer
-    # doesn't cost a connect timeout on every page load.
     trunk_names = @local_trunks.keys
-    cached = failed = {}
     if trunk_names.any?
-      vals   = redis.mget(*trunk_names.map { |n| "reflector:trunk_status:#{n}" },
-                          *trunk_names.map { |n| "reflector:trunk_status_failed:#{n}" })
-      cached = trunk_names.zip(vals.first(trunk_names.size)).to_h
-      failed = trunk_names.zip(vals.last(trunk_names.size)).to_h
-    end
-    @local_trunks.each do |name, cfg|
-      data = cached[name]
-      if data
-        @remote_configs[name] = JSON.parse(data)
-      elsif cfg['STATUS_URL'].present? && !failed[name]
-        begin
-          uri = URI.parse(cfg['STATUS_URL'])
-          http = Net::HTTP.new(uri.host.delete('[]'), uri.port)
-          http.use_ssl = uri.scheme == 'https'
-          http.open_timeout = 3
-          http.read_timeout = 3
-          res = http.get(uri.request_uri)
-          if res.is_a?(Net::HTTPSuccess)
-            parsed = JSON.parse(res.body)
-            redis.set("reflector:trunk_status:#{name}", parsed.to_json, ex: 60)
-            @remote_configs[name] = parsed
-          else
-            redis.set("reflector:trunk_status_failed:#{name}", res.code, ex: 60)
-          end
-        rescue => e
-          redis.set("reflector:trunk_status_failed:#{name}", '1', ex: 60) rescue nil
-          Rails.logger.debug "[Trunks] Fallback fetch for #{name} failed: #{e.message}"
-        end
+      trunk_names.zip(redis.mget(*trunk_names.map { |n| "reflector:trunk_status:#{n}" })).each do |name, data|
+        @remote_configs[name] = JSON.parse(data) if data
       end
     end
 
@@ -473,56 +445,16 @@ class DashboardController < ApplicationController
     end
   end
 
-  # Net::HTTP needs bare IPv6 addresses without brackets;
-  # URI.parse keeps them as part of the host string.
-  def http_for_uri(uri)
-    http = Net::HTTP.new(uri.host.delete('[]'), uri.port)
-    http.use_ssl = uri.scheme == "https"
-    http.open_timeout = 3
-    http.read_timeout = 5
-    http
-  end
 
-
+  # Nodes are fetched by RefreshExternalReflectorsJob; a request only reads
+  # the cached copy.
   def fetch_external_reflectors
     @external_reflectors = {}
     ExternalReflector.enabled.ordered.each do |ref|
-      nodes = Rails.cache.fetch("external_reflector:#{ref.id}", expires_in: 90.seconds) do
-        fetch_remote_nodes(ref.status_url)
-      end
-      @external_reflectors[ref.name] = {
-        nodes: nodes || {},
-        portal_url: ref.portal_url
-      }
+      @external_reflectors[ref.name] = { nodes: ref.cached_nodes, portal_url: ref.portal_url }
     end
   rescue => e
     Rails.logger.warn "[ExternalReflectors] #{e.message}"
     @external_reflectors ||= {}
-  end
-
-  def fetch_remote_nodes(url)
-    require "net/http"
-    uri = URI(url)
-    response = http_for_uri(uri).get(uri.request_uri)
-    return nil unless response.is_a?(Net::HTTPSuccess)
-    data = JSON.parse(response.body)
-    nodes = data["nodes"]
-    return {} unless nodes.is_a?(Hash)
-    # Drop non-Hash node entries and sanitize qth
-    nodes.reject! { |_, v| !v.is_a?(Hash) }
-    nodes.each_value do |node|
-      if node['qth'].is_a?(Array)
-        node['qth'].select! { |q| q.is_a?(Hash) }
-        node['qth'].each do |q|
-          %w[rx tx].each { |d| q[d].is_a?(Hash) ? q[d].reject! { |_, v| !v.is_a?(Hash) } : q.delete(d) }
-        end
-      else
-        node.delete('qth')
-      end
-    end
-    nodes
-  rescue => e
-    Rails.logger.warn "[ExternalReflectors] Failed to fetch #{url}: #{e.message}"
-    nil
   end
 end

@@ -55,7 +55,7 @@ module Admin
 
     def fetch_log_containers
       return [] unless File.exist?(DOCKER_SOCKET)
-      containers = docker_api_get("/containers/json?all=true")
+      containers = docker_containers
       return [] unless containers
 
       project = containers.filter_map { |c| c.dig("Labels", "com.docker.compose.project").presence }.first
@@ -103,6 +103,12 @@ module Admin
       exp = (Math.log(bytes) / Math.log(1024)).to_i
       exp = units.size - 1 if exp >= units.size
       "%.1f %s" % [bytes.to_f / 1024**exp, units[exp]]
+    end
+
+    # Listed once per request; the services table and the logs tab share it.
+    def docker_containers
+      return @docker_containers if defined?(@docker_containers)
+      @docker_containers = docker_api_get("/containers/json?all=true")
     end
 
     def docker_api_get(path)
@@ -307,7 +313,7 @@ module Admin
     end
 
     def fetch_docker_services
-      containers = docker_api_get("/containers/json?all=true")
+      containers = docker_containers
       return [] unless containers
 
       # Find our compose project by matching the project label from any container that has one

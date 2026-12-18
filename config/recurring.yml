@@ -13,3 +13,6 @@ production:
   refresh_stats:
     class: RefreshStatsJob
     schedule: every 15 minutes
+  refresh_external_reflectors:
+    class: RefreshExternalReflectorsJob
+    schedule: every minute

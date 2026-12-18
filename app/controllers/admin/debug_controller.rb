@@ -3,8 +3,12 @@ module Admin
     layout false
     before_action :require_admin
 
+    PREVIEW_BYTES = 2048
+    PREVIEW_ITEMS = 50
+
     def show
       load_redis_data
+      return render(json: @full_value || { error: @error }) if params[:key].present?
       respond_to do |format|
         format.html
         format.json { render json: { info: @redis_info, keys: @keys, pubsub_channels: @pubsub_channels, selected_db: @selected_db, databases: @databases } }
@@ -34,35 +38,44 @@ module Admin
       # Collect which databases have keys for the selector
       @databases = (0..15).map { |i| { index: i, info: info["db#{i}"] } }.select { |d| d[:info] || d[:index].to_s == @selected_db }
 
-      @keys = redis.keys("*").sort.map do |key|
-        type = redis.type(key)
-        ttl = redis.ttl(key)
-        size = nil
-        value = case type
-                when "string"
-                  val = redis.get(key)
-                  size = val.bytesize
-                  val.force_encoding("UTF-8").scrub("?")
-                when "hash"
-                  h = redis.hgetall(key)
-                  size = h.size
-                  h.to_json
-                when "set"
-                  members = redis.smembers(key)
-                  size = members.size
-                  members.to_json
-                when "list"
-                  items = redis.lrange(key, 0, 50)
-                  size = redis.llen(key)
-                  items.to_json
-                when "zset"
-                  members = redis.zrange(key, 0, 50, with_scores: true)
-                  size = redis.zcard(key)
-                  members.to_json
-                else
-                  "(#{type})"
-                end
-        { key: key, type: type, ttl: ttl, size: size, value: value }
+      if params[:key].present?
+        @full_value = full_value(redis, params[:key].to_s)
+        redis.close
+        return
+      end
+
+      # Two pipelined round-trips for the whole listing: type + TTL for every
+      # key, then a size and a bounded preview per key. Large values are not
+      # transferred; the page links to ?key= for the full one.
+      keys  = redis.scan_each(count: 1000).to_a.uniq.sort
+      meta  = keys.empty? ? [] : redis.pipelined { |p| keys.each { |k| p.type(k); p.ttl(k) } }
+      types = meta.each_slice(2).map(&:first)
+      data  = keys.empty? ? [] : redis.pipelined do |p|
+        keys.zip(types).each do |key, type|
+          case type
+          when "string" then p.strlen(key); p.getrange(key, 0, PREVIEW_BYTES - 1)
+          when "hash"   then p.hlen(key);   p.hscan(key, 0, count: PREVIEW_ITEMS)
+          when "set"    then p.scard(key);  p.sscan(key, 0, count: PREVIEW_ITEMS)
+          when "list"   then p.llen(key);   p.lrange(key, 0, PREVIEW_ITEMS - 1)
+          when "zset"   then p.zcard(key);  p.zrange(key, 0, PREVIEW_ITEMS - 1, with_scores: true)
+          else               p.echo("");    p.echo("")
+          end
+        end
+      end
+
+      @keys = keys.each_with_index.map do |key, i|
+        type, ttl = meta[i * 2], meta[i * 2 + 1]
+        size, raw = data[i * 2], data[i * 2 + 1]
+        shown, value =
+          case type
+          when "string" then [raw.to_s.bytesize, raw.to_s.force_encoding("UTF-8").scrub("?")]
+          when "hash"   then (h = raw.last.to_h; [h.size, h.to_json])
+          when "set"    then [raw.last.size, raw.last.to_json]
+          when "list", "zset" then [raw.size, raw.to_json]
+          else [0, "(#{type})"]
+          end
+        size = nil unless %w[string hash set list zset].include?(type)
+        { key: key, type: type, ttl: ttl, size: size, value: value, truncated: size.to_i > shown }
       end
 
       @pubsub_channels = redis.pubsub("channels")
@@ -70,6 +83,19 @@ module Admin
       redis.close
     rescue => e
       @error = "#{e.class}: #{e.message}"
+    end
+
+    # The complete value of one key, for the "full value" link.
+    def full_value(redis, key)
+      type = redis.type(key)
+      value = case type
+              when "string" then redis.get(key).to_s.force_encoding("UTF-8").scrub("?")
+              when "hash"   then redis.hgetall(key)
+              when "set"    then redis.smembers(key)
+              when "list"   then redis.lrange(key, 0, -1)
+              when "zset"   then redis.zrange(key, 0, -1, with_scores: true)
+              end
+      { key: key, type: type, value: value }
     end
   end
 end
